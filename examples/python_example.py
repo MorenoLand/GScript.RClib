@@ -1,4 +1,5 @@
 import ctypes
+import json
 import os
 import sys
 import time
@@ -12,6 +13,9 @@ LIBRARY_NAMES = {
 DLL_PATH = os.path.join(ROOT, "bin", LIBRARY_NAMES.get(sys.platform, "grclib.so"))
 
 
+CONFIG_PATH = os.path.join(ROOT, "bin", "config.json")
+
+
 class RCServer(ctypes.Structure):
     _fields_ = [
         ("name", ctypes.c_char_p),
@@ -20,6 +24,8 @@ class RCServer(ctypes.Structure):
         ("players", ctypes.c_int),
         ("language", ctypes.c_char_p),
         ("description", ctypes.c_char_p),
+        ("version", ctypes.c_char_p),
+        ("homepage", ctypes.c_char_p),
     ]
 
 
@@ -40,18 +46,21 @@ def main():
     if not os.path.exists(DLL_PATH):
         raise SystemExit("Build grclib first with CMake: cmake --build build --config Release")
 
-    if len(sys.argv) < 6:
-        raise SystemExit("usage: python python_example.py <list-host> <list-port> <account> <password> <server-index>")
+    if not os.path.exists(CONFIG_PATH):
+        raise SystemExit("Missing " + CONFIG_PATH)
 
-    list_host = sys.argv[1].encode("latin-1")
-    list_port = int(sys.argv[2])
-    account = sys.argv[3].encode("latin-1")
-    password = sys.argv[4].encode("latin-1")
-    server_index = int(sys.argv[5])
+    with open(CONFIG_PATH, encoding="utf-8") as handle_file:
+        config = json.load(handle_file)
+
+    direct = bool(config["host"])
+    account = config["account"].encode("latin-1")
+    password = config["password"].encode("latin-1")
 
     rc = ctypes.CDLL(DLL_PATH)
     rc.rc_connect.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p]
     rc.rc_connect.restype = ctypes.c_void_p
+    rc.rc_connect_to_ip.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p]
+    rc.rc_connect_to_ip.restype = ctypes.c_void_p
     rc.rc_get_servers.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(RCServer))]
     rc.rc_get_servers.restype = ctypes.c_int
     rc.rc_connect_to_server.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -97,26 +106,26 @@ def main():
     rc.rc_on_private_message.argtypes = [ctypes.c_void_p, RC_OnPrivateMessage, ctypes.c_void_p]
     rc.rc_on_server_data.argtypes = [ctypes.c_void_p, RC_OnServerData, ctypes.c_void_p]
 
-    handle = rc.rc_connect(list_host, list_port, account, password)
+    handle = rc.rc_connect_to_ip(config["host"].encode("latin-1"), int(config["port"]), account, password) if direct else rc.rc_connect(config["listHost"].encode("latin-1"), int(config["listPort"]), account, password)
     if not handle:
-        raise SystemExit("rc_connect failed")
+        raise SystemExit("connect failed")
 
     try:
-        servers = ctypes.POINTER(RCServer)()
-        count = rc.rc_get_servers(handle, ctypes.byref(servers))
-        print("servers:", count)
-        for index in range(min(count, 10)):
-            server = servers[index]
-            print("[{}] {} ({} players)".format(index, text(server.name), server.players))
-
         rc.rc_on_connected(handle, callbacks[0], None)
         rc.rc_on_disconnected(handle, callbacks[1], None)
         rc.rc_on_message(handle, callbacks[2], None)
         rc.rc_on_private_message(handle, callbacks[3], None)
         rc.rc_on_server_data(handle, callbacks[4], None)
 
-        if not rc.rc_connect_to_server(handle, server_index):
-            raise RuntimeError(text(rc.rc_last_error(handle)))
+        if not direct:
+            servers = ctypes.POINTER(RCServer)()
+            count = rc.rc_get_servers(handle, ctypes.byref(servers))
+            names = [text(servers[index].name) for index in range(count)]
+            print("servers:", count)
+            if config["serverName"] not in names:
+                raise SystemExit("server not in list: " + config["serverName"])
+            if not rc.rc_connect_to_server(handle, names.index(config["serverName"])):
+                raise RuntimeError(text(rc.rc_last_error(handle)))
 
         while not rc.rc_is_authenticated(handle):
             rc.rc_process_events(handle)

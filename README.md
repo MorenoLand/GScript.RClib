@@ -1,6 +1,4 @@
-# grclib
-
-`grclib` is a C ABI DLL for building Remote Control clients for GServer-style tooling. It owns the protocol details: packet framing, string encodings, file-browser compression, account/player editors, PMs, NC scripts, classes, weapons, NPCs, IRC, bans, and server data.
+This is a C ABI DLL for building Remote Control clients for GServer-style tooling. It owns the protocol details: packet framing, string encodings, file-browser compression, account/player editors, PMs, NC scripts, classes, weapons, NPCs, IRC, bans, and server data.
 
 Python, C#, Rust, or any other client should call typed functions and callbacks instead of building or parsing raw protocol packets itself.
 
