@@ -4,14 +4,17 @@ runs RC commands, and reports what the server answers, so behaviour can be check
 It speaks the Model Context Protocol on stdin/stdout (one JSON message per line) and needs nothing but Python and
 grclib (bin/grclib.dll, .so or .dylib next to the repository root).
 
-Settings come from ~/.grc_mcp.json (or the file named by GRC_MCP_CONFIG) and can be overridden by environment:
+Settings come from ~/.grc_mcp.json (or the file named by GRC_MCP_CONFIG) and can be overridden by environment. With "host"
+set the server is joined directly, otherwise through the list server:
 
     {
-      "list_host": "...",       GRC_LIST_HOST     list server to log in on
-      "list_port": 14900,       GRC_LIST_PORT
+      "host": "...",            GRC_HOST          server to join directly (leave empty to use the list)
+      "port": 14802,            GRC_PORT
+      "listHost": "...",        GRC_LIST_HOST     list server to log in on
+      "listPort": 14900,        GRC_LIST_PORT
+      "serverName": "My Server" GRC_SERVER        name (or part of it) of the server in the list
       "account": "...",         GRC_ACCOUNT
-      "password": "...",        GRC_PASSWORD
-      "server": "My Server"   GRC_SERVER        name (or part of it) of the server in the list
+      "password": "..."         GRC_PASSWORD
     }
 """
 
@@ -125,6 +128,7 @@ class Grc:
         lib = ctypes.CDLL(DLL_PATH)
         sig = {
             "rc_connect": (V, [S, I, S, S]),
+            "rc_connect_to_ip": (V, [S, I, S, S]),
             "rc_get_servers": (I, [V, ctypes.POINTER(ctypes.POINTER(RCServer))]),
             "rc_connect_to_server": (I, [V, I]),
             "rc_connect_to_nc_server": (I, [V]),
@@ -247,8 +251,11 @@ def load_config():
     if os.path.exists(CONFIG_PATH):
         with open(CONFIG_PATH, "r", encoding="utf-8") as handle:
             config = json.load(handle)
-    for key, variable in (("list_host", "GRC_LIST_HOST"), ("list_port", "GRC_LIST_PORT"), ("account", "GRC_ACCOUNT"),
-                          ("password", "GRC_PASSWORD"), ("server", "GRC_SERVER")):
+    for key, alias in (("list_host", "listHost"), ("list_port", "listPort"), ("server", "serverName")):
+        if alias in config and not config.get(key):
+            config[key] = config[alias]
+    for key, variable in (("host", "GRC_HOST"), ("port", "GRC_PORT"), ("list_host", "GRC_LIST_HOST"), ("list_port", "GRC_LIST_PORT"),
+                          ("account", "GRC_ACCOUNT"), ("password", "GRC_PASSWORD"), ("server", "GRC_SERVER")):
         if os.environ.get(variable):
             config[key] = os.environ[variable]
     return config
@@ -267,7 +274,9 @@ def render(events):
 
 def tool_connect(args):
     config = load_config()
-    missing = [key for key in ("list_host", "list_port", "account", "password", "server") if not config.get(key)]
+    direct = bool(config.get("host"))
+    required = ("host", "port", "account", "password") if direct else ("list_host", "list_port", "account", "password", "server")
+    missing = [key for key in required if not config.get(key)]
     if missing:
         return "Missing settings: %s. Put them in %s (see the top of grc_mcp.py)." % (", ".join(missing), CONFIG_PATH)
     if grc.handle:
@@ -275,10 +284,20 @@ def tool_connect(args):
     grc.load()
     grc.started = time.time()
     with grc.call_lock:
-        handle = grc.lib.rc_connect(wire(str(config["list_host"])), int(config["list_port"]), wire(config["account"]), wire(config["password"]))
+        if direct:
+            handle = grc.lib.rc_connect_to_ip(wire(str(config["host"])), int(config["port"]), wire(config["account"]), wire(config["password"]))
+        else:
+            handle = grc.lib.rc_connect(wire(str(config["list_host"])), int(config["list_port"]), wire(config["account"]), wire(config["password"]))
     if not handle:
-        return "rc_connect failed: could not log in to the list server %s:%s" % (config["list_host"], config["list_port"])
+        return "login failed: could not connect to %s" % ("the server" if direct else "the list server")
     grc.handle = handle
+    if direct:
+        grc.server_name = str(config["host"])
+        grc.register()
+        grc.start_pump()
+        if not grc.wait_for(lambda: grc.status().get("authenticated"), 30):
+            return "Connected but not authenticated in 30s. last error: %s" % grc.error()
+        return connect_nc(handle)
     servers = ctypes.POINTER(RCServer)()
     count = 0
     end = time.time() + 25
@@ -307,6 +326,10 @@ def tool_connect(args):
         return "rc_connect_to_server failed: %s" % grc.error()
     if not grc.wait_for(lambda: grc.status().get("authenticated"), 30):
         return "Connected but not authenticated in 30s. last error: %s" % grc.error()
+    return connect_nc(handle)
+
+
+def connect_nc(handle):
     # the server tells the client where the NC is a moment after the login: ask until it has
     opened = False
     end = time.time() + 30
@@ -507,7 +530,7 @@ KIND = {"type": "string", "enum": ["npc", "class", "weapon"], "description": "np
 WAIT = {"type": "number", "description": "seconds to listen for the server's answer (default 3)"}
 TOOLS = [
     ("grc_status", "Settings file, library and connection state.", schema({}), tool_status),
-    ("grc_connect", "Log in to the configured Graal server as RC and NC. Needs ~/.grc_mcp.json (list_host, list_port, account, password, server).", schema({}), tool_connect),
+    ("grc_connect", "Log in to the configured Graal server as RC and NC. Reads the settings file (GRC_MCP_CONFIG or ~/.grc_mcp.json).", schema({}), tool_connect),
     ("grc_disconnect", "Log out.", schema({}), tool_disconnect),
     ("grc_servers", "The servers the list server returned.", schema({}), tool_servers),
     ("grc_execute", "Send an RC chat line or /command and return what the server printed back.", schema({"command": {"type": "string"}, "wait": WAIT}, ["command"]), tool_execute),
